@@ -1,0 +1,13 @@
+pydantic
+tiktoken
+pymupdf
+pdfplumber
+docling
+python-dotenv
+qdrant-client
+openai
+sentence-transformers
+numpy
+protobuf<4
+datasets
+ragas

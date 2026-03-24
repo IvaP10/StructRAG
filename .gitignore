@@ -1,0 +1,21 @@
+# Environments
+venv/
+env/
+.env
+key.env
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.cache/
+
+# Data and Folders to Ignore
+files/
+data.json
+evaluation_dataset.json
+
+# Logs and OS files
+*.log
+.DS_Store
+ragas_evaluation_results.csv
