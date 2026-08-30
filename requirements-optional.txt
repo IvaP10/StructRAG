@@ -1,0 +1,8 @@
+# OCR for scanned PDFs. This is intentionally separate because Docling pulls
+# in a large torch stack.
+docling
+protobuf<4
+
+# Optional RAGAS benchmark support for evaluate.py.
+datasets
+ragas

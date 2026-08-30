@@ -1,13 +1,11 @@
-pydantic
-tiktoken
-pymupdf
-pdfplumber
-docling
-python-dotenv
-qdrant-client
-openai
-sentence-transformers
-numpy
-protobuf<4
-datasets
-ragas
+# Core CLI dependencies. OCR and evaluation packages are optional; see
+# requirements-optional.txt.
+pydantic>=2.7
+tiktoken>=0.7
+pymupdf>=1.24
+pdfplumber>=0.11
+python-dotenv>=1.0
+qdrant-client>=1.18
+openai>=1.40
+httpx>=0.27
+numpy>=1.26

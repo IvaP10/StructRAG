@@ -1,17 +1,13 @@
 from pathlib import Path
-from uuid import uuid4
 import json
-import time
 from typing import List, Dict, Any
 import numpy as np
 import logging
 
-from pdf_parser import parser
-from chunker import chunker
 from embedder import embedder
-from database import vector_db
 from retriever import retriever
 from generator import generator
+import asyncio
 
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(__name__)
@@ -28,16 +24,16 @@ class RAGEvaluator:
     def process_document(self, path_str: str):
         from main import ingest_folder, ingest_single_pdf
         path = Path(path_str)
+        if not path.exists():
+            raise FileNotFoundError(path_str)
         if path.is_dir():
             doc_ids, chunks_metadata = ingest_folder(path_str)
-            return None, chunks_metadata
+            return (doc_ids[0] if len(doc_ids) == 1 else None), chunks_metadata
         elif path.suffix.lower() == '.pdf':
             doc_ids, chunks_metadata = ingest_single_pdf(path_str)
             return doc_ids[0] if doc_ids else None, chunks_metadata
         else:
-            print("Error: Unsupported path.")
-            import sys
-            sys.exit(1)
+            raise ValueError("Unsupported path; provide a PDF file or a folder containing PDFs")
 
     def _extract_relevant_pages(self, gt: Dict) -> List[int]:
         for key in RELEVANT_PAGES_KEYS:
@@ -79,31 +75,54 @@ class RAGEvaluator:
     def evaluate_all(self, test_data: List[Dict], doc_id, chunks_metadata):
         from datasets import Dataset
         from ragas import evaluate
-        from ragas.metrics import context_precision, context_recall, faithfulness, answer_relevancy
-        
+        try:
+            from ragas.metrics import context_precision, context_recall, faithfulness, answer_relevancy
+            metrics = [context_precision, context_recall, faithfulness, answer_relevancy]
+        except ImportError:
+            # Ragas 0.2+ new API
+            from ragas.metrics import ContextPrecision, ContextRecall, Faithfulness, ResponseRelevancy
+            metrics = [ContextPrecision(), ContextRecall(), Faithfulness(), ResponseRelevancy()]
+
         data = {"question": [], "answer": [], "contexts": [], "ground_truth": []}
-        
-        for i, tc in enumerate(test_data, 1):
-            print(f"[{i}/{len(test_data)}] {tc['query'][:60]}...")
-            query = tc.get("query", "")
-            gt = tc.get("expected_answer", "")
-            
-            context_data = retriever.retrieve_context(document_id=doc_id, query=query, chunks_metadata=chunks_metadata)
-            answer_data = generator.generate_answer(query=query, context_data=context_data)
-            
+
+        async def _run_query(query):
+            context_data = await retriever.retrieve_context(document_id=doc_id, query=query, chunks_metadata=chunks_metadata)
+
+            answer_generator = generator.generate_answer_stream(query=query, context_data=context_data)
+            full_answer = ""
+            async for chunk_str in answer_generator:
+                try:
+                    chunk = json.loads(chunk_str)
+                    if chunk.get("type") == "token":
+                        full_answer += chunk["content"]
+                except Exception:
+                    pass
+            return context_data, full_answer
+
+        async def _run_all_queries():
+            results = []
+            for i, tc in enumerate(test_data, 1):
+                query = str(tc.get("query", "")).strip()
+                print(f"[{i}/{len(test_data)}] {query[:60]}...")
+                context_data, answer_text = await _run_query(query)
+                results.append((tc, context_data, answer_text))
+            return results
+
+        for tc, context_data, answer_text in asyncio.run(_run_all_queries()):
+            query = str(tc.get("query", "")).strip()
+            gt = tc.get("expected_answer", tc.get("ground_truth", ""))
             contexts = [c.get("text", "") for c in context_data.get("retrieved_chunks", [])]
-            
+
             data["question"].append(query)
-            data["answer"].append(answer_data["answer"])
+            data["answer"].append(answer_text)
             data["contexts"].append(contexts)
             data["ground_truth"].append(gt)
-            
+
         dataset = Dataset.from_dict(data)
-        metrics = [context_precision, context_recall, faithfulness, answer_relevancy]
-        
+
         print("\nRunning RAGAS evaluation...")
         result = evaluate(dataset, metrics=metrics)
-        
+
         return result
 
 
@@ -122,15 +141,15 @@ def main():
     ev = RAGEvaluator()
     doc_id, chunks_metadata = ev.process_document(pdf_path)
     test_data = ev.load_test_dataset(test_path)
-    
+
     print(f"Evaluating {len(test_data)} queries...\n")
-    
+
     result = ev.evaluate_all(test_data, doc_id, chunks_metadata)
-    
+
     print(f"\n{'='*80}\nRAGAS EVALUATION RESULTS\n{'='*80}")
     print(result)
     print(f"{'='*80}\n")
-    
+
     df = result.to_pandas()
     df.to_csv("ragas_evaluation_results.csv", index=False)
     print("Saved detailed results to ragas_evaluation_results.csv")

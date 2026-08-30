@@ -5,6 +5,7 @@ import math
 import multiprocessing as mp
 import os
 import re
+import sys
 import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -128,18 +129,26 @@ class PageProfiler:
         full table finder.  O(drawings) which is tiny on most pages.
         """
         paths  = page.get_drawings()
-        h_lines = sum(
-            1 for p in paths
-            if p["type"] == "l"
-            and abs(p["rect"].height) < 2
-            and p["rect"].width > 30
-        )
-        v_lines = sum(
-            1 for p in paths
-            if p["type"] == "l"
-            and abs(p["rect"].width) < 2
-            and p["rect"].height > 15
-        )
+        h_lines = 0
+        v_lines = 0
+        for path in paths:
+            for item in path.get("items", ()):
+                kind = item[0]
+                if kind == "l":
+                    start, end = item[1], item[2]
+                    width = abs(end.x - start.x)
+                    height = abs(end.y - start.y)
+                elif kind == "re":
+                    rect = item[1]
+                    width = abs(rect.width)
+                    height = abs(rect.height)
+                else:
+                    continue
+
+                if height <= 5 and width > 30:
+                    h_lines += 1
+                elif width <= 5 and height > 15:
+                    v_lines += 1
         return h_lines >= self._TABLE_H_LINE_MIN and v_lines >= self._TABLE_V_LINE_MIN
 
     @staticmethod
@@ -334,25 +343,58 @@ class DoclingExtractor:
     def extract_pages(
         self, pdf_path: str, page_nos: List[int]
     ) -> List[LayoutElement]:
-        """
-        Run Docling on the full doc but filter to the requested pages.
-        Docling cannot easily extract individual pages, so we convert once
-        and discard the pages we don't need.
-        """
-        result = self._converter.convert(pdf_path)
-        doc    = result.document
-        elems: List[LayoutElement] = []
+        if not page_nos:
+            return []
 
-        for item, _ in doc.iterate_items():
-            try:
-                pno = item.prov[0].page_no if item.prov else None
-            except Exception:
-                pno = None
-            if pno not in page_nos:
-                continue
-            elem = _docling_item_to_element(item)
-            if elem:
-                elems.append(elem)
+        import tempfile
+        import os
+        import fitz
+
+        src_doc = fitz.open(pdf_path)
+        dst_doc = fitz.open()
+        tmp_path = None
+        try:
+            for page_no in page_nos:
+                page_index = page_no - 1
+                if 0 <= page_index < len(src_doc):
+                    dst_doc.insert_pdf(
+                        src_doc,
+                        from_page=page_index,
+                        to_page=page_index,
+                    )
+
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+                tmp_path = tmp.name
+            dst_doc.save(tmp_path)
+        except Exception:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
+        finally:
+            dst_doc.close()
+            src_doc.close()
+
+        elems: List[LayoutElement] = []
+        try:
+            result = self._converter.convert(tmp_path)
+            doc = result.document
+
+            for item, _ in doc.iterate_items():
+                elem = _docling_item_to_element(item)
+                if elem:
+                    try:
+                        temp_pno = item.prov[0].page_no if item.prov else 1
+                        idx = temp_pno - 1
+                        if 0 <= idx < len(page_nos):
+                            elem.page = page_nos[idx]
+                        else:
+                            elem.page = page_nos[0]
+                    except Exception:
+                        elem.page = page_nos[0]
+                    elems.append(elem)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
         return elems
 
@@ -556,7 +598,9 @@ class FastPDFParser:
     """
 
     def __init__(self, num_workers: Optional[int] = None) -> None:
-        self._num_workers = num_workers or os.cpu_count() or 4
+        default_workers = min(os.cpu_count() or 4, 4)
+        requested_workers = default_workers if num_workers is None else num_workers
+        self._num_workers = max(1, requested_workers)
         self._profiler    = PageProfiler()
         self._normaliser  = TextNormaliser()
 
@@ -568,6 +612,9 @@ class FastPDFParser:
         # ── Profile ───────────────────────────────────────────────────────
         profiles_list = self._profiler.profile_all(pdf_path)
         total_pages   = len(profiles_list)
+        if total_pages == 0:
+            logger.info("PDF has no pages: %s", pdf_path)
+            return 0, []
         profiles      = {p.page_no: p for p in profiles_list}
 
         logger.info("Pages: %d | workers: %d", total_pages, self._num_workers)
@@ -599,6 +646,8 @@ class FastPDFParser:
         child process.  Uses multiprocessing.Pool.starmap.
         """
         page_nos   = list(range(1, total_pages + 1))
+        if not page_nos:
+            return []
         n_workers  = min(self._num_workers, total_pages)
         batch_size = math.ceil(total_pages / n_workers)
         batches    = [
@@ -606,7 +655,9 @@ class FastPDFParser:
             for i in range(0, total_pages, batch_size)
         ]
 
-        if n_workers == 1 or total_pages <= 8:
+        main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+        can_spawn = bool(main_file and main_file not in {"<stdin>", "-c"})
+        if n_workers == 1 or total_pages <= 8 or not can_spawn:
             # Skip multiprocessing overhead for tiny docs
             return _worker(pdf_path, page_nos, profiles)
 

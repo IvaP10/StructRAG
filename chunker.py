@@ -13,11 +13,16 @@ logger = logging.getLogger(__name__)
 class EnhancedContextualChunker:
 
     def __init__(self):
-        self.encoding = tiktoken.get_encoding("o200k_base")
+        self._encoding = None
         self.parent_size = config.CHUNK_SIZE_PARENT
         self.child_size = config.CHUNK_SIZE_CHILD
         self.overlap = config.CHUNK_OVERLAP
         self._compile_numeric_patterns()
+
+    def _ensure_encoding(self):
+        if self._encoding is None:
+            self.encoding = tiktoken.get_encoding("o200k_base")
+            self._encoding = self.encoding
 
     def _compile_numeric_patterns(self):
         self.numeric_patterns = [
@@ -111,7 +116,7 @@ class EnhancedContextualChunker:
                 "section_index": section_idx,
                 "num_elements": len(section),
                 "element_types": [e.element_type.value for e in section],
-                "pages": list(set(e.page for e in section)),
+                "pages": sorted({e.page for e in section}),
                 "has_table": any(e.element_type == ChunkType.TABLE for e in section),
                 "has_code": any(e.element_type == ChunkType.CODE for e in section),
                 "numbers": self._extract_numbers(combined_text),
@@ -139,11 +144,11 @@ class EnhancedContextualChunker:
             bbox=element.bbox,
             token_count=self._count_tokens(element.content),
             metadata={
+                **element.metadata,
                 "is_parent": False,
                 "parent_id": str(parent.id),
                 "element_index": elem_idx,
                 "numbers": self._extract_numbers(element.content),
-                **element.metadata
             }
         )
 
@@ -168,12 +173,12 @@ class EnhancedContextualChunker:
                 bbox=element.bbox,
                 token_count=self._count_tokens(chunk_text),
                 metadata={
+                    **element.metadata,
                     "is_parent": False,
                     "parent_id": str(parent.id),
                     "element_index": elem_idx,
                     "sub_index": sub_idx,
                     "numbers": self._extract_numbers(chunk_text),
-                    **element.metadata
                 }
             ))
         return chunks
@@ -254,6 +259,7 @@ class EnhancedContextualChunker:
         return [s.strip() for s in merged if s.strip()]
 
     def _count_tokens(self, text: str) -> int:
+        self._ensure_encoding()
         try:
             return len(self.encoding.encode(text))
         except Exception:

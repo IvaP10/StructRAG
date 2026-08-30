@@ -1,21 +1,38 @@
-# Environments
-venv/
-env/
-.env
+# Secrets and local configuration
 key.env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
 
-# Python caches
+# Python environments and caches
+venv/
+.venv/
+env/
 __pycache__/
 *.py[cod]
 *$py.class
 .cache/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
 
-# Data and Folders to Ignore
+# Runtime data and generated evaluation artifacts
+qdrant_storage/
+uploads/
 files/
+*.pdf
+*.npy
+*.log
+*evaluation_results*.csv
+ragas_evaluation_results.csv
 data.json
 evaluation_dataset.json
 
-# Logs and OS files
-*.log
+# Editors and operating-system files
+.vscode/
+.idea/
 .DS_Store
-ragas_evaluation_results.csv
+Thumbs.db

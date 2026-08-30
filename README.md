@@ -1,125 +1,178 @@
-# DocuMind: A Hybrid Retrieval-Augmented Generation (RAG) Pipeline for Complex Document Intelligence
+<div align="center">
 
-[![Python](https://img.shields.io/badge/Python-3.12-blue.svg)](https://python.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+# StructRAG
+**Hybrid retrieval-augmented generation for structurally complex PDFs**
 
-## Abstract
-Standard Retrieval-Augmented Generation (RAG) systems often struggle with long-form, structurally complex academic and financial documents, leading to hallucination, poor context retrieval, and loss of tabular data fidelity. **DocuMind** is an advanced, production-grade RAG pipeline designed to overcome these limitations. It introduces a multi-modal parsing strategy, semantic parent-child chunking, and a hybrid dense-sparse retrieval engine fortified by CrossEncoder reranking and numeric verification to guarantee highly calibrated, reliable, and verifiable AI-generated answers.
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
----
+StructRAG extracts, indexes, and answers questions about financial, academic,
+and other layout-heavy PDF documents with source-aware responses.
 
-## Methodology & Architecture
+</div>
 
-DocuMind is built upon a modular, five-stage architecture prioritizing accuracy and trace-ability over naive retrieval.
+## What it does
 
-### 1. Intelligent Multi-Modal Parsing (`pdf_parser.py`)
-Documents are heterogeneous; a single parsing strategy is insufficient. Our parser dynamically routes pages based on a heuristic density profile:
-- **PyMuPDF**: Extracts text layers and infers semantic roles (e.g., Headers, Lists, Paragraphs) via font metrics.
-- **pdfplumber**: Isolates tables, converts them into strict Markdown, and subtracts them from the text flow to prevent spatial distortion.
-- **Docling**: Acts as a fallback Optical Character Recognition (OCR) engine for scanned or image-dense pages.
+StructRAG is a local CLI pipeline for documents that ordinary text-only RAG
+systems often handle poorly:
 
-### 2. Semantic Contextual Chunking (`chunker.py`)
-Instead of fixed-size slicing, DocuMind employs a **Parent-Child Chunking Strategy**:
-- **Child Chunks**: Small, semantically cohesive units (e.g., individual sentences, table rows) optimized for high retrieval precision and token limit management.
-- **Parent Chunks**: Larger contextual windows that wrap the child chunks. During generation, the model is fed the parent context to ensure the semantic neighborhood is preserved, mitigating context fragmentation.
+- **Layout-aware extraction** uses PyMuPDF for normal text, pdfplumber for
+  ruled tables, and optional Docling OCR for scanned pages.
+- **Hierarchical chunking** creates parent context chunks and smaller child
+  retrieval chunks while preserving page and layout metadata.
+- **Hybrid retrieval** combines OpenAI dense embeddings with deterministic,
+  hash-based BM25-style sparse vectors in Qdrant and fuses the results with
+  reciprocal rank fusion.
+- **Grounded answers** use a relevance gate, optional HTTP reranking, exact
+  numeric checks, claim verification, and consolidated source/page citations.
 
-### 3. Hybrid Retrieval Engine (`embedder.py`, `retriever.py`, `database.py`)
-Relying solely on dense embeddings fails on exact keyword matching (e.g., SKU numbers, specific acronyms). We use a dual-index approach via **Qdrant**:
-- **Dense Vectors**: Semantic search powered by OpenAI's `text-embedding-3-large`.
-- **Sparse Vectors (BM25)**: Lexical exact-match search generated natively over the corpus.
-- **Fusion**: Search results are merged using **Reciprocal Rank Fusion (RRF)**, ensuring the best of both retrieval methodologies.
+The pipeline is intentionally CLI-focused. It does not start a web server or
+upload documents anywhere by itself.
 
-### 4. CrossEncoder Reranking
-Initial retrieval produces a broad set of candidates. A CrossEncoder model (`ms-marco-MiniLM-L-6-v2`) evaluates the query-document pair, re-scoring and filtering out low-relevance chunks before they reach the generation layer.
+## Data flow
 
-### 5. Calibrated Generation (`generator.py`)
-The LLM (`gpt-4o-mini`) is constrained by strict meta-prompts:
-- **Numeric Verification**: Enforces exact continuous matching for statistics and financial figures.
-- **Attribution**: Requires rigorous in-line citations mapped back to the source document and page number.
-- **Confidence Scoring**: Outputs a calibrated confidence probability based on retrieval density and source verification, penalizing hallucination.
+`PDF → page profiling → extraction → parent/child chunks → dense + sparse vectors → Qdrant → retrieval → verified cited answer`
 
----
+## Requirements
 
-## Project Structure
+- Python 3.12 or newer
+- An OpenAI API key for dense embeddings and answer generation
+- No separate Qdrant process when using the default embedded storage
 
-```text
-.
-├── chunker.py           # Implements Semantic Parent-Child chunking
-├── config.py            # Global hyperparameters, thresholds, and weights
-├── database.py          # Qdrant Vector DB client and index management
-├── embedder.py          # Dense/Sparse vector generation and caching
-├── evaluate.py          # robust evaluation suite for QA benchmarking
-├── generator.py         # LLM abstraction with citation and verification logic
-├── main.py              # CLI entry point for ingestion and interactive querying
-├── models.py            # Pydantic data schemas representing the layout
-├── pdf_parser.py        # Multi-backend document parsing logic
-├── retriever.py         # Hybrid retrieval and RRF reranking logic
-└── requirements.txt     # Dependency graph
-```
+OCR and RAGAS evaluation are optional because they add large dependencies.
 
----
-
-## Setup & Installation
-
-**Prerequisites:** Python 3.12+
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/your-username/DocuMind-RAG.git
-   cd DocuMind-RAG
-   ```
-
-2. **Create a Virtual Environment**
-   ```bash
-   python3.12 -m venv venv
-   source venv/bin/activate
-   ```
-
-3. **Install Dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Environment Variables**
-   Create a `key.env` file in the root directory. You will need API keys for OpenAI (and optionally Qdrant Cloud if not running locally):
-   ```env
-   OPENAI_API_KEY="sk-your-openai-key-here"
-   QDRANT_HOST="localhost"
-   QDRANT_PORT=6333
-   ```
-
----
-
-## Usage
-
-### Ingestion & Interactive Mode
-You can point the pipeline at a single PDF or an entire directory of PDFs. The system will build the BM25 index, generate dense embeddings, and start an interactive REPL shell.
+## Quick start
 
 ```bash
-python main.py path/to/your/financial_reports/
+git clone https://github.com/IvaP10/StructRAG.git
+cd StructRAG
+
+python3.12 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python -m pip install -r requirements.txt
+
+cp key.env.example key.env
+# Edit key.env and set OPENAI_API_KEY.
+
+python main.py /path/to/a/document.pdf
+# Or index every .pdf in a folder:
+python main.py /path/to/documents/
 ```
 
-Inside the interactive shell:
+The first run creates the local `qdrant_storage/` directory. It is ignored by
+Git and is rebuilt when a new CLI ingestion run starts.
+
+### Qdrant modes
+
+Embedded Qdrant is enabled by default with `QDRANT_PATH=./qdrant_storage`.
+For a running Qdrant server, set `QDRANT_PATH=` and configure:
+
+```env
+QDRANT_HOST=localhost
+QDRANT_PORT=6333
+QDRANT_COLLECTION=structrag
+```
+
+Cloud Qdrant can be used with `QDRANT_API_KEY` and a host name or URL. Keep
+credentials in `key.env`; never commit that file.
+
+## Interactive commands
+
+Once ingestion has started, the prompt accepts:
+
+- a natural-language question about the loaded PDFs;
+- `status` to show ingestion progress and errors;
+- `stats` to show documents, pages, chunks, and token counts;
+- `quit`, `exit`, or `q` to stop.
+
+The CLI can accept a query while a folder is still being indexed. It searches
+the documents that have completed indexing so far.
+
+## Configuration
+
+All settings are read from `key.env` or environment variables. Useful
+overrides include:
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `QDRANT_PATH` | `./qdrant_storage` | Embedded Qdrant directory; empty uses host/port |
+| `QDRANT_COLLECTION` | `structrag` | Collection name |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Dense embedding model |
+| `EMBEDDING_DIMENSION` | model dimension | Stored dense-vector size |
+| `LLM_MODEL` | `gpt-4o-mini` | Answer model; GPT-5 models are also supported |
+| `LLM_MAX_TOKENS` | `800` | Answer output limit |
+| `TOP_K_INITIAL` | `30` | Initial candidates per retrieval path |
+| `TOP_K_RERANK` | `15` | Candidates retained after reranking |
+| `MAX_CONTEXT_TOKENS` | `4000` | Context budget sent to the LLM |
+| `ENABLE_RELEVANCE_GATE` | `true` | Refuse weak dense matches before generation |
+| `RERANKER_API_URL` | empty | Optional reranker HTTP endpoint |
+
+See [`key.env.example`](key.env.example) for a safe template and the complete
+set of commonly used options.
+
+## Optional features
+
+Install OCR support for scanned PDFs:
+
+```bash
+python -m pip install -r requirements-optional.txt
+```
+
+Docling is loaded only when the page profiler identifies scanned pages. If it
+is not installed, those pages are reported as unavailable instead of making
+the whole import fail.
+
+## Evaluation
+
+The optional `evaluate.py` harness expects a JSON dataset containing `query`
+and `expected_answer` fields. Install the optional evaluation dependencies and
+run:
+
+```bash
+python -m pip install -r requirements-optional.txt
+python evaluate.py
+```
+
+## Development and verification
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+python -m compileall -q .
+```
+
+The tests stub external calls where possible. A passing test suite verifies
+local code paths; it does not substitute for a live OpenAI request. For a live
+run, use a real API key and inspect the indexed result, answer, citations, and
+confidence output.
+
+## Repository layout
+
 ```text
-Query> What was the total revenue for FY2023?
-Query> stats
-Query> quit
+StructRAG/
+├── main.py                  # CLI entry point, ingestion, and interactive loop
+├── pdf_parser.py            # Page profiling and extraction backends
+├── chunker.py               # Parent/child chunk construction
+├── embedder.py              # Dense OpenAI and sparse BM25-style vectors
+├── database.py              # Embedded/server Qdrant storage and search
+├── retriever.py             # Hybrid fusion, gating, reranking, and context
+├── generator.py             # Streaming generation and verification
+├── models.py                # Pydantic document and chunk models
+├── config.py                # Environment-backed configuration
+├── evaluate.py              # Optional RAGAS evaluation harness
+├── tests/                   # Focused local regression tests
+├── key.env.example          # Configuration template without secrets
+└── requirements*.txt        # Core, optional, and development dependencies
 ```
 
-## Evaluation Metrics
+## Contributing
 
-The system is rigorously evaluated against ground-truth datasets (e.g., FinanceBench) using the industry-standard **RAGAS framework**. Run `evaluate.py` to calculate:
-- **Faithfulness**: Measures the factual consistency of the generated answer against the retrieved context. Penalizes hallucination.
-- **Answer Relevancy**: Computes the extent to which the generated answer directly addresses the initial user query.
-- **Context Precision**: Determines whether the most relevant chunks of context were highly ranked in the retrieval stage.
-- **Context Recall**: Measures whether all aspects of the ground truth were successfully retrieved in the contextual windows.
-
----
+1. Create a branch for your change.
+2. Run `python -m pytest -q` and `python -m compileall -q .`.
+3. Keep credentials, PDFs, Qdrant data, caches, and evaluation output out of
+   commits.
+4. Open a pull request with the behavior change and verification evidence.
 
 ## License
-This project is licensed under the MIT License. See the `LICENSE` file for details.
 
-## Acknowledgments
-- [Qdrant](https://qdrant.tech/) for their high-performance vector database.
-- [OpenAI](https://openai.com/) for generating dense embeddings and LLM reasoning.
-- [Docling](https://github.com/DS4SD/docling) and [PyMuPDF](https://pymupdf.readthedocs.io/en/latest/) for robust document processing.
+MIT. See [`LICENSE`](LICENSE).
